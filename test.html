@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fire Stick Video Index Browser</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for Fire Stick readability and dark theme */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #1a1a2e; /* Deep purple/blue background */
+            color: #e4e4f0; /* Light text color */
+        }
+        .file-item, .folder-item, .back-button {
+            transition: all 0.15s ease-in-out;
+            cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.2);
+            border-radius: 0.75rem; /* Rounded corners */
+        }
+        .file-item:hover, .folder-item:hover, .back-button:hover {
+            transform: scale(1.02);
+            background-color: #2c2c4d; /* Slightly lighter on hover */
+        }
+        .video-player-container {
+            max-height: 80vh;
+        }
+        /* Custom scrollbar for better visibility on TV screens */
+        ::-webkit-scrollbar { width: 12px; }
+        ::-webkit-scrollbar-track { background: #1a1a2e; }
+        ::-webkit-scrollbar-thumb { background: #5a5a8a; border-radius: 6px; }
+        ::-webkit-scrollbar-thumb:hover { background: #7a7aab; }
+    </style>
+</head>
+<body class="p-4 md:p-8 min-h-screen">
+
+    <!-- Video Player Section -->
+    <div id="video-area" class="video-player-container mb-8 hidden">
+        <video id="video-player" controls class="w-full rounded-xl shadow-2xl bg-black" style="max-height: 70vh;"></video>
+        <button onclick="closeVideo()" class="mt-4 w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 rounded-xl transition duration-150">
+            <svg class="inline w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+            Close Player / Return to Browser
+        </button>
+    </div>
+
+    <!-- Browser Section -->
+    <div id="browser-area">
+        <header class="mb-6 pb-4 border-b border-gray-700">
+            <h1 class="text-4xl font-extrabold text-blue-400 mb-2">Media Index Browser</h1>
+            <p id="current-path" class="text-lg text-gray-400 truncate font-mono bg-[#111122] p-3 rounded-lg shadow-inner">/...</p>
+            
+            <!-- NEW SEARCH BAR -->
+            <div class="mt-4 flex space-x-2">
+                <input type="text" id="search-input" placeholder="Filter current directory..." 
+                       class="w-full p-3 text-lg bg-gray-700 text-white placeholder-gray-400 rounded-lg focus:ring-blue-500 focus:border-blue-500" 
+                       oninput="filterItems()" onkeyup="if(event.key === 'Enter') filterItems()">
+                <button onclick="filterItems()" class="bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-lg flex items-center justify-center text-lg transition duration-150">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                </button>
+            </div>
+            <!-- END NEW SEARCH BAR -->
+        </header>
+
+        <!-- Dynamic List of Files/Folders -->
+        <div id="content-list" class="space-y-3">
+            <!-- Items will be injected here -->
+            <div id="loading-spinner" class="text-center p-8 text-xl text-yellow-500">
+                Loading directory...
+                <div class="mt-4 animate-spin h-8 w-8 border-4 border-blue-500 border-t-transparent rounded-full mx-auto"></div>
+            </div>
+            <div id="error-message" class="hidden p-4 bg-red-900 border border-red-600 rounded-xl text-red-300 text-center text-xl">
+                <p class="font-bold">Connection Error (CORS/Network)</p>
+                <p class="text-sm mt-2">The browser cannot directly access the external website due to security restrictions. A proxy is needed.</p>
+                <p class="text-xs mt-1">If you still see this, the proxy may be down or your network is blocked.</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const BASE_URL = 'a.111477.xyz';
+        // List of common video file extensions
+        const VIDEO_EXTENSIONS = [
+            '.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.ts', '.vob'
+        ];
+
+        let currentUrlPath = '/';
+        let currentDirectoryItems = []; // NEW: Store all items in the current directory for filtering.
+        
+        const contentList = document.getElementById('content-list');
+        const currentPathDisplay = document.getElementById('current-path');
+        const videoArea = document.getElementById('video-area');
+        const browserArea = document.getElementById('browser-area');
+        const videoPlayer = document.getElementById('video-player');
+        const loadingSpinner = document.getElementById('loading-spinner');
+        const errorMessage = document.getElementById('error-message');
+
+        // --- Utility Functions ---
+
+        /**
+         * Checks if a filename has a known video extension.
+         * @param {string} filename
+         */
+        function isVideoFile(filename) {
+            const lowerName = filename.toLowerCase();
+            return VIDEO_EXTENSIONS.some(ext => lowerName.endsWith(ext));
+        }
+
+        /**
+         * Navigates the path and updates the URL history.
+         * @param {string} newPath The new path to navigate to (e.g., '/', '/Movies/').
+         * @param {boolean} pushState Whether to add this navigation step to the history.
+         */
+        function navigate(newPath, pushState = true) {
+            // Normalize path to always start and end with a slash (unless it's root '/')
+            let normalizedPath = newPath.startsWith('/') ? newPath : '/' + newPath;
+            if (normalizedPath !== '/' && !normalizedPath.endsWith('/')) {
+                normalizedPath += '/';
+            }
+
+            currentUrlPath = normalizedPath;
+            currentPathDisplay.textContent = 'Current Path: ' + currentUrlPath;
+            document.getElementById('search-input').value = ''; // Clear search on navigation
+
+            if (pushState) {
+                history.pushState({ path: currentUrlPath }, '', `#${encodeURIComponent(currentUrlPath)}`);
+            }
+            fetchAndRender(currentUrlPath);
+        }
+
+        /**
+         * Plays a video file.
+         * @param {string} relativeUrl The relative path to the video file.
+         */
+        function playVideo(relativeUrl) {
+            // Construct the full absolute URL for the video source
+            const videoUrl = `http://${BASE_URL}${relativeUrl}`;
+
+            // Show video player, hide browser
+            browserArea.classList.add('hidden');
+            videoArea.classList.remove('hidden');
+
+            videoPlayer.src = videoUrl;
+            videoPlayer.load();
+            videoPlayer.play().catch(error => {
+                console.error("Autoplay failed or video load error:", error);
+                // Inform user, but do not use alert()
+                showTemporaryMessage("Video load failed. Check URL or try manual playback.", 'bg-yellow-600');
+            });
+
+            // Update URL for sharing/bookmarking
+            history.pushState({ video: videoUrl }, '', `#video=${encodeURIComponent(relativeUrl)}`);
+        }
+
+        /**
+         * Closes the video player and returns to the browser state.
+         */
+        function closeVideo() {
+            videoPlayer.pause();
+            videoPlayer.src = ''; // Clear source to stop buffering
+            videoArea.classList.add('hidden');
+            browserArea.classList.remove('hidden');
+            // Navigate back to the previous path or root
+            if (history.state && history.state.path) {
+                navigate(history.state.path, false);
+            } else {
+                navigate('/', false);
+            }
+        }
+
+        /**
+         * Shows a temporary message banner at the top of the browser area.
+         * @param {string} message The message content.
+         * @param {string} bgColor Tailwind background color class.
+         */
+        function showTemporaryMessage(message, bgColor) {
+            const existing = document.getElementById('temp-message');
+            if (existing) existing.remove();
+
+            const msgDiv = document.createElement('div');
+            msgDiv.id = 'temp-message';
+            msgDiv.className = `p-3 rounded-xl text-center text-white font-semibold ${bgColor} mb-4`;
+            msgDiv.textContent = message;
+
+            browserArea.prepend(msgDiv);
+
+            setTimeout(() => {
+                msgDiv.remove();
+            }, 5000);
+        }
+
+        // --- Core Fetching & Parsing ---
+
+        /**
+         * Fetches the directory listing, parses it, and renders the list.
+         * @param {string} path The current directory path (e.g., '/').
+         */
+        async function fetchAndRender(path) {
+            contentList.innerHTML = '';
+            loadingSpinner.classList.remove('hidden');
+            errorMessage.classList.add('hidden');
+
+            // 1. Construct the full URL for the directory listing
+            let fullUrl = `http://${BASE_URL}${path}`;
+
+            // 2. START OF CORS PROXY SETUP (CRITICAL STEP)
+            // The public proxy below is now UNCOMMENTED and active.
+            // This is required because the browser environment enforces CORS security.
+            fullUrl = `https://corsproxy.io/?${encodeURIComponent(fullUrl)}`;
+
+            try {
+                const response = await fetch(fullUrl);
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                const htmlText = await response.text();
+                loadingSpinner.classList.add('hidden');
+                parseAndRender(htmlText, path);
+
+            } catch (error) {
+                console.error("Fetch Error (Likely CORS Issue):", error);
+                loadingSpinner.classList.add('hidden');
+                errorMessage.classList.remove('hidden');
+                contentList.innerHTML = ''; // Clear list on error
+            }
+        }
+
+        /**
+         * Parses the HTML directory listing and prepares the items for display/filtering.
+         * @param {string} htmlContent The HTML string of the directory listing.
+         * @param {string} currentPath The path of the directory that was fetched.
+         */
+        function parseAndRender(htmlContent, currentPath) {
+            currentDirectoryItems = []; // Reset the stored list
+            
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(htmlContent, 'text/html');
+            const links = doc.querySelectorAll('a');
+
+            // 1. Add app-generated back button item (if not at root)
+            if (currentPath !== '/') {
+                const parentPath = currentPath.substring(0, currentPath.lastIndexOf('/', currentPath.length - 2) + 1);
+                // Store the '..' item as the first element.
+                currentDirectoryItems.push({ name: '.. (Go Up)', path: parentPath, type: 'folder', isBackButton: true });
+            }
+
+            // 2. Parse and store all files and folders
+            links.forEach(link => {
+                const href = link.getAttribute('href');
+                const text = link.textContent.trim();
+                
+                if (!href || href.startsWith('?')) return;
+
+                const resolvedUrl = new URL(href, `http://${BASE_URL}${currentPath}`);
+                const resolvedPath = resolvedUrl.pathname;
+
+                // --- NEW ROBUST EXCLUSION LOGIC ---
+                
+                // A. Ignore server-generated parent links and dot links
+                // The text '..' is the server-generated parent link. We rely on the app-generated '.. (Go Up)'.
+                if (text === '..' || text === '.') return;
+
+                // B. Ignore links that resolve exactly to the current directory (self-reference)
+                // This covers cases where 'href' is '.' or the directory name itself.
+                if (resolvedPath === currentPath) return;
+
+                // C. Ignore the Root link '/' if we are already inside a sub-directory (currentPath !== '/')
+                if (resolvedPath === '/' && currentPath !== '/') return;
+
+                // --- END NEW ROBUST EXCLUSION LOGIC ---
+
+                const relativePath = resolvedPath; // Use the resolved path for navigation
+
+                if (href.endsWith('/') || link.href.endsWith('/')) {
+                    currentDirectoryItems.push({ name: text, path: relativePath, type: 'folder' });
+                } else if (isVideoFile(text)) {
+                    currentDirectoryItems.push({ name: text, path: relativePath, type: 'file' });
+                }
+                // Ignore other file types (images, text, etc.)
+            });
+
+            // 3. Immediately display all contents (no filter applied initially)
+            filterAndRender(); 
+        }
+        
+        // NEW FILTERING FUNCTIONALITY
+
+        /**
+         * Filters and re-renders the displayed items based on the search input.
+         */
+        function filterItems() {
+            const searchTerm = document.getElementById('search-input').value.toLowerCase();
+            filterAndRender(searchTerm);
+        }
+
+        /**
+         * Renders the items based on an optional search filter.
+         * @param {string} filterTerm Optional search term (lowercase).
+         */
+        function filterAndRender(filterTerm = '') {
+            contentList.innerHTML = '';
+            
+            // Filter logic: always include the back button, then filter by name
+            const filteredItems = currentDirectoryItems.filter(item => {
+                // Always include the back button (which is the first item if currentPath !== '/')
+                if (item.isBackButton) return true;
+                
+                // If there's no filter, include all items
+                if (!filterTerm) return true;
+                
+                // Otherwise, check if the item name includes the filter term
+                return item.name.toLowerCase().includes(filterTerm);
+            });
+
+            if (filteredItems.length === 0) {
+                 contentList.innerHTML = `<p class="p-8 text-center text-gray-500 text-xl">No items found matching the search criteria.</p>`;
+                 return;
+            }
+
+            filteredItems.forEach(item => {
+                createItem(item.name, item.path, item.type, item.isBackButton);
+            });
+        }
+        
+        // ... (createItem function remains the same)
+
+
+        /**
+         * Creates and appends a clickable item to the list.
+         * @param {string} name The display name of the item.
+         * @param {string} path The full path/URL to the item.
+         * @param {'folder'|'file'} type The type of item.
+         * @param {boolean} isBackButton Flag for the 'Go Up' button style.
+         */
+        function createItem(name, path, type, isBackButton = false) {
+            const item = document.createElement('div');
+            item.className = `p-4 flex items-center justify-between text-2xl ${
+                isBackButton ? 'back-button bg-purple-700 hover:bg-purple-800' :
+                type === 'folder' ? 'folder-item bg-gray-800 hover:bg-gray-700' :
+                'file-item bg-blue-800 hover:bg-blue-700'
+            } shadow-lg rounded-xl transition duration-150`;
+
+            const icon = type === 'folder' ?
+                '<svg class="w-8 h-8 mr-4 text-yellow-400" fill="currentColor" viewBox="0 0 24 24"><path d="M10 4H4c-1.11 0-2 .89-2 2v12c0 1.1.89 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>' :
+                '<svg class="w-8 h-8 mr-4 text-green-400" fill="currentColor" viewBox="0 0 24 24"><path d="M10 16.5l6-4.5-6-4.5v9zM19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.89-2-2-2zm0 16H5V5h14v14z"/></svg>';
+
+            item.innerHTML = `
+                <div class="flex items-center w-full">
+                    ${icon}
+                    <span class="truncate">${name}</span>
+                </div>
+            `;
+
+            if (type === 'folder') {
+                item.onclick = () => navigate(path);
+            } else if (type === 'file') {
+                item.onclick = () => playVideo(path);
+            }
+
+            contentList.appendChild(item);
+        }
+
+
+        // --- Initialization and History Management ---
+
+        /**
+         * Checks the initial hash fragment for a saved path or video state.
+         */
+        function handleInitialLoad() {
+            const hash = window.location.hash.substring(1);
+
+            if (hash.startsWith('video=')) {
+                // If the user loads a video URL directly
+                const relativeUrl = decodeURIComponent(hash.substring(6));
+                playVideo(relativeUrl);
+            } else if (hash) {
+                // If the user loads a directory path
+                const path = decodeURIComponent(hash);
+                navigate(path, false);
+            } else {
+                // Default load
+                navigate('/', false);
+            }
+        }
+
+        // Handle browser/Fire Stick remote back button
+        window.onpopstate = (event) => {
+            if (videoArea.classList.contains('hidden')) {
+                // If in browser mode, use the state path
+                if (event.state && event.state.path) {
+                    navigate(event.state.path, false);
+                } else {
+                    // Fallback to root if history state is missing (e.g., initial page load without #hash)
+                    navigate('/', false);
+                }
+            } else {
+                // If in video player, close the video player
+                closeVideo();
+            }
+        };
+
+        // Start the application
+        window.onload = handleInitialLoad;
+    </script>
+</body>
+</html>
